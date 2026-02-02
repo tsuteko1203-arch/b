@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Measure AI (iOS Fix)</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; font-family: sans-serif; background: #000; }
+        
+        /* --- 1. カメラ映像エリア --- */
+        #camera-container {
+            position: absolute; top: 0; left: 0; width: 100%; height: 60%;
+            background: #000; overflow: hidden; z-index: 1;
+        }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        /* AI解析用の非表示キャンバス */
+        #ai-canvas { display: none; }
+        
+        /* --- 2. 十字キー（照準） --- */
+        #crosshair-wrapper {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 10; pointer-events: none;
+            display: flex; align-items: center; justify-content: center;
+        }
+        .ch-h {
+            position: absolute; width: 40px; height: 2px; 
+            background: rgba(255, 0, 0, 0.8);
+            box-shadow: 0 0 2px white;
+        }
+        .ch-v {
+            position: absolute; width: 2px; height: 40px; 
+            background: rgba(255, 0, 0, 0.8);
+            box-shadow: 0 0 2px white;
+        }
+        .ch-dot {
+            position: absolute; width: 4px; height: 4px;
+            background: yellow; border-radius: 50%;
+            box-shadow: 0 0 2px black;
+        }
+
+        /* --- 3. 地図エリア --- */
+        #map {
+            position: absolute; bottom: 0; left: 0; width: 100%; height: 40%;
+            z-index: 5; border-top: 4px solid #fff;
+        }
+
+        /* --- 4. UIパネル --- */
+        #ui-container {
+            position: absolute; top: 0; left: 0; width: 100%;
+            z-index: 20; pointer-events: none;
+        }
+        #settings-panel {
+            background: rgba(0, 0, 0, 0.85);
+            color: white;
+            padding: 15px;
+            border-bottom-left-radius: 10px;
+            border-bottom-right-radius: 10px;
+            pointer-events: auto;
+            transition: transform 0.3s ease;
+            transform-origin: top;
+        }
+        #settings-panel.closed {
+            transform: translateY(-100%);
+            position: absolute; top: 0; width: 100%;
+        }
+        #toggle-btn {
+            pointer-events: auto;
+            position: absolute; top: 10px; right: 10px;
+            background: rgba(255, 255, 255, 0.2);
+            border: 1px solid white; color: white;
+            padding: 5px 10px; border-radius: 20px;
+            font-size: 12px; font-weight: bold; cursor: pointer;
+            z-index: 25; backdrop-filter: blur(4px);
+        }
+        .panel-open-state #toggle-btn {
+            background: transparent; border: none; text-align: right; width: auto;
+        }
+
+        /* 入力フォーム */
+        .input-row { margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
+        select, input { padding: 5px; border-radius: 4px; border: none; color: black; }
+        select { width: 100%; margin-bottom: 10px; font-weight: bold; }
+        input[type="number"] { width: 70px; text-align: right; }
+        .hidden-row { display: none !important; }
+
+        /* スイッチ（チェックボックス）のデザイン */
+        .switch {
+            position: relative; display: inline-block; width: 50px; height: 24px;
+        }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider {
+            position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
+            background-color: #ccc; transition: .4s; border-radius: 24px;
+        }
+        .slider:before {
+            position: absolute; content: ""; height: 16px; width: 16px;
+            left: 4px; bottom: 4px; background-color: white;
+            transition: .4s; border-radius: 50%;
+        }
+        input:checked + .slider { background-color: #2196F3; }
+        input:checked + .slider:before { transform: translateX(26px); }
+
+        #result-area {
+            margin-top: 10px; padding-top: 10px; border-top: 1px solid #555;
+            text-align: center;
+        }
+        #result-text { font-size: 1.4em; font-weight: bold; color: #00ff00; }
+        #ai-status { font-size: 10px; color: #00bfff; margin-top: 4px; min-height: 14px;}
+
+        /* --- 5. アクションボタン --- */
+        #action-btn {
+            position: absolute; bottom: 42%; right: 20px;
+            z-index: 30; pointer-events: auto;
+            width: 70px; height: 70px;
+            border-radius: 50%;
+            background: rgba(0, 123, 255, 0.9);
+            border: 4px solid rgba(255, 255, 255, 0.5);
+            color: white; font-weight: bold; font-size: 24px;
+            display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+            cursor: pointer;
+        }
+        #action-btn:disabled { background: #555; cursor: not-allowed; }
+
+        #step-badge {
+            position: absolute; top: 60px; left: 50%; transform: translateX(-50%);
+            background: rgba(255, 165, 0, 0.9); color: black;
+            padding: 5px 15px; border-radius: 15px; font-weight: bold; font-size: 12px;
+            z-index: 15; pointer-events: none; display: none;
+            white-space: nowrap;
+        }
+
+        /* ロード画面 */
+        #loader-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); z-index: 9999;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            color: white; text-align: center;
+        }
+        #loader-overlay.hidden { display: none; }
+        .spinner {
+            width: 40px; height: 40px; border: 4px solid #f3f3f3; 
+            border-top: 4px solid #3498db; border-radius: 50%;
+            animation: spin 1s linear infinite; margin-bottom: 20px;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+    <div id="loader-overlay">
+        <div id="init-content">
+            <h2>AR AI Measure</h2>
+            <p>iOS対応版</p>
+            <button onclick="startApp()" style="padding:15px 30px; font-size:18px; border-radius:30px; background:#28a745; color:white; border:none;">許可して開始</button>
+        </div>
+        <div id="ai-loading" style="display:none;">
+            <div class="spinner"></div>
+            <p>AIモデルを準備中...<br><span style="font-size:12px; color:#aaa;">(初回は1分ほどかかります)</span></p>
+        </div>
+    </div>
+
+    <div id="ui-container">
+        <button id="toggle-btn" onclick="toggleSettings()">▲ 閉じる</button>
+
+        <div id="settings-panel">
+            <h3 style="margin:0 0 10px 0; font-size:16px;">設定メニュー</h3>
+            
+            <select id="measure-mode" onchange="toggleMode()">
+                <option value="down">📉 1. 見下ろし (崖上→地面)</option>
+                <option value="up">📈 2. 見上げ (地上→ビル)</option>
+                <option value="cross">⚔️ 3. 交会法 (移動して2回)</option>
+            </select>
+
+            <div class="input-row">
+                <label>🤖 AI深度補正</label>
+                <label class="switch">
+                    <input type="checkbox" id="ai-toggle" onchange="toggleAI()">
+                    <span class="slider"></span>
+                </label>
+            </div>
+
+            <div id="height-inputs">
+                <div class="input-row">
+                    <label>スマホの高さ(m):</label>
+                    <input type="number" id="phone-height" value="1.5" step="0.1" inputmode="decimal">
+                </div>
+                <div class="input-row">
+                    <label id="variable-label">足場の高さ(m):</label>
+                    <input type="number" id="extra-height" value="0" step="1" inputmode="decimal">
+                </div>
+            </div>
+
+            <div style="font-size: 10px; opacity: 0.7; margin-top:5px; display:flex; justify-content:space-between;">
+                <span>Dir: <span id="debug-alpha">0</span>°</span>
+                <span>Tilt: <span id="debug-beta">0</span>°</span>
+            </div>
+
+            <div id="result-area">
+                <div style="font-size:12px; color:#ccc;">計測距離</div>
+                <div id="result-text">-- m</div>
+                <div id="ai-status">AI: OFF</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="step-badge">1点目を記録してください</div>
+
+    <button id="action-btn" onclick="executeMeasure()">📍</button>
+
+    <div id="camera-container">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="ai-canvas"></canvas> <div id="crosshair-wrapper">
+            <div class="ch-h"></div>
+            <div class="ch-v"></div>
+            <div class="ch-dot"></div>
+        </div>
+    </div>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <script type="module">
+        import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.16.0';
+        
+        env.allowLocalModels = false;
+        env.useBrowserCache = true; 
+        
+        window.aiPipeline = null;
+        window.isAiLoading = false;
+
+        window.loadAiModel = async function() {
+            if (window.aiPipeline) return true;
+            window.isAiLoading = true;
+            const statusEl = document.getElementById('ai-status');
+            const loaderEl = document.getElementById('ai-loading');
+            const initContent = document.getElementById('init-content');
+            
+            if(document.getElementById('loader-overlay').classList.contains('hidden') === false) {
+                 initContent.style.display = 'none';
+                 loaderEl.style.display = 'block';
+            }
+            statusEl.innerText = "AI: モデル読込中...";
+            
+            try {
+                window.aiPipeline = await pipeline('depth-estimation', 'Xenova/depth-anything-small-hf');
+                statusEl.innerText = "AI: 準備完了";
+                window.isAiLoading = false;
+                document.getElementById('loader-overlay').classList.add('hidden');
+                return true;
+            } catch (e) {
+                console.error(e);
+                statusEl.innerText = "AI: エラー";
+                window.isAiLoading = false;
+                alert("AIモデルのロードに失敗しました。");
+                document.getElementById('ai-toggle').checked = false;
+                document.getElementById('loader-overlay').classList.add('hidden');
+                return false;
+            }
+        };
+    </script>
+
+    <script>
+        // --- グローバル変数 ---
+        let map, userMarker, targetMarker;
+        let lines = [];
+        let currentLat = 0, currentLng = 0;
+        let deviceAlpha = 0, deviceBeta = 0;
+        
+        let crossStep = 0; 
+        let point1 = null;
+
+        function startApp() {
+            if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+                DeviceOrientationEvent.requestPermission()
+                    .then(state => { if (state === 'granted') initSensors(); })
+                    .catch(console.error);
+            } else {
+                initSensors();
+            }
+            initCamera();
+            initMap();
+            watchPosition();
+            toggleMode();
+
+            const aiToggle = document.getElementById('ai-toggle');
+            if(aiToggle.checked) {
+                window.loadAiModel();
+            } else {
+                document.getElementById('loader-overlay').classList.add('hidden');
+            }
+        }
+
+        function toggleSettings() {
+            const panel = document.getElementById('settings-panel');
+            const btn = document.getElementById('toggle-btn');
+            if (panel.classList.contains('closed')) {
+                panel.classList.remove('closed');
+                btn.innerText = "▲ 閉じる";
+                btn.style.background = "transparent";
+                btn.style.border = "none";
+            } else {
+                panel.classList.add('closed');
+                btn.innerText = "⚙️ 設定";
+                btn.style.background = "rgba(0,0,0,0.5)";
+                btn.style.border = "1px solid white";
+            }
+        }
+
+        function toggleMode() {
+            const mode = document.getElementById('measure-mode').value;
+            const hInputs = document.getElementById('height-inputs');
+            const label = document.getElementById('variable-label');
+            const input = document.getElementById('extra-height');
+            const stepBadge = document.getElementById('step-badge');
+            const actionBtn = document.getElementById('action-btn');
+
+            resetDrawings();
+            crossStep = 0; point1 = null;
+            document.getElementById('result-text').innerText = "-- m";
+            actionBtn.style.background = "rgba(0, 123, 255, 0.9)";
+            actionBtn.innerText = "📍";
+
+            if (mode === 'cross') {
+                hInputs.classList.add('hidden-row');
+                stepBadge.style.display = 'block';
+                stepBadge.innerText = "① 最初の場所でボタンを押す";
+                stepBadge.style.background = "rgba(255, 165, 0, 0.9)";
+            } else {
+                hInputs.classList.remove('hidden-row');
+                stepBadge.style.display = 'none';
+                if (mode === 'down') {
+                    label.innerText = "足場の高さ(m):";
+                    input.value = "0";
+                } else {
+                    label.innerText = "目標物の高さ(m):";
+                    input.value = "30";
+                }
+            }
+        }
+
+        async function toggleAI() {
+            const toggle = document.getElementById('ai-toggle');
+            const statusEl = document.getElementById('ai-status');
+            
+            if (toggle.checked) {
+                statusEl.innerText = "AI: 起動中...";
+                const loaded = await window.loadAiModel();
+                if(!loaded) toggle.checked = false;
+            } else {
+                statusEl.innerText = "AI: OFF";
+            }
+        }
+
+        function initSensors() {
+            const handle = (e) => {
+                let alpha = e.alpha;
+                if (e.webkitCompassHeading) deviceAlpha = e.webkitCompassHeading;
+                else deviceAlpha = alpha;
+                deviceBeta = e.beta; 
+                
+                document.getElementById('debug-alpha').innerText = Math.round(deviceAlpha);
+                document.getElementById('debug-beta').innerText = Math.round(deviceBeta);
+            };
+            if ('ondeviceorientationabsolute' in window) {
+                window.addEventListener('deviceorientationabsolute', handle, true);
+            } else {
+                window.addEventListener('deviceorientation', handle, true);
+            }
+        }
+
+        async function initCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+                const video = document.getElementById('video');
+                video.srcObject = stream;
+            } catch (err) { alert("カメラ起動エラー: " + err); }
+        }
+
+        function watchPosition() {
+            if (navigator.geolocation) {
+                navigator.geolocation.watchPosition(pos => {
+                    currentLat = pos.coords.latitude;
+                    currentLng = pos.coords.longitude;
+                    if (!userMarker) {
+                        userMarker = L.marker([currentLat, currentLng]).addTo(map).bindPopup("現在地").openPopup();
+                        map.setView([currentLat, currentLng]);
+                    } else {
+                        userMarker.setLatLng([currentLat, currentLng]);
+                    }
+                }, err => console.warn(err), { enableHighAccuracy: true });
+            }
+        }
+
+        function initMap() {
+            map = L.map('map').setView([35.6812, 139.7671], 15);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '&copy; OSM'
+            }).addTo(map);
+        }
+
+        async function executeMeasure() {
+            if(currentLat === 0) { alert("GPS待機中..."); return; }
+            
+            const actionBtn = document.getElementById('action-btn');
+            actionBtn.style.transform = "scale(0.8)";
+            setTimeout(() => actionBtn.style.transform = "scale(1)", 100);
+
+            const mode = document.getElementById('measure-mode').value;
+
+            if (mode === 'cross') {
+                handleCrossMode();
+                return;
+            }
+
+            const aiOn = document.getElementById('ai-toggle').checked;
+            
+            if (aiOn && window.aiPipeline) {
+                await handleAiMode(mode);
+            } else {
+                handleSingleMode(mode);
+            }
+        }
+
+        // --- 修正箇所: AI処理の入力データ変換 ---
+        async function handleAiMode(mode) {
+            const statusEl = document.getElementById('ai-status');
+            const btn = document.getElementById('action-btn');
+            
+            statusEl.innerText = "AI: 解析中...";
+            btn.disabled = true;
+
+            try {
+                // ビデオ要素を取得
+                const video = document.getElementById('video');
+                const canvas = document.getElementById('ai-canvas');
+                
+                // 【重要】iOS対応: Videoを一度Canvasに描画する
+                // 直接videoを渡すと"Unsupported input type: object"エラーになるため
+                if (video.videoWidth > 0 && video.videoHeight > 0) {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                    
+                    // CanvasをデータURL(画像文字列)に変換してAIに渡す
+                    const imageUrl = canvas.toDataURL('image/jpeg');
+                    
+                    // 推論実行
+                    const result = await window.aiPipeline(imageUrl);
+                    
+                    // --- 以降は前回と同じ計算ロジック ---
+                    const depthData = result.depth.data; 
+                    const w = result.depth.width;
+                    const h = result.depth.height;
+
+                    const phoneH = parseFloat(document.getElementById('phone-height').value) || 1.5;
+                    const extraH = parseFloat(document.getElementById('extra-height').value) || 0;
+                    
+                    const vFovHalf = 30 * (Math.PI / 180); 
+                    const tiltRad = (90 - deviceBeta) * (Math.PI / 180);
+                    const bottomAngle = tiltRad + vFovHalf; 
+                    
+                    let geoDistBottom = (phoneH + extraH) / Math.tan(bottomAngle);
+                    if (geoDistBottom < 0 || !isFinite(geoDistBottom)) geoDistBottom = 10;
+                    
+                    const bottomIdx = Math.floor(w * (h - 20) + (w / 2)); 
+                    const centerIdx = Math.floor(w * (h / 2) + (w / 2));
+                    const valBottom = depthData[bottomIdx]; 
+                    const valCenter = depthData[centerIdx];
+                    
+                    let finalDist = geoDistBottom * (valBottom / valCenter);
+                    if (finalDist > 500) finalDist = 500;
+
+                    updateResult(finalDist, "AI補正点");
+                    statusEl.innerText = "AI: 完了 (Scale:" + geoDistBottom.toFixed(1) + "m)";
+                } else {
+                    throw new Error("Video not ready");
+                }
+
+            } catch (err) {
+                console.error(err);
+                alert("AI処理エラー: " + err);
+                statusEl.innerText = "AI: エラー";
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        function handleSingleMode(mode) {
+            const phoneH = parseFloat(document.getElementById('phone-height').value) || 1.5;
+            const extraH = parseFloat(document.getElementById('extra-height').value) || 0;
+            let distance = 0;
+
+            if (mode === 'down') {
+                let depressionAngle = 90 - deviceBeta;
+                if (depressionAngle <= 1) depressionAngle = 1;
+                distance = (phoneH + extraH) / Math.tan(depressionAngle * (Math.PI / 180));
+            } else {
+                let elevationAngle = deviceBeta - 90;
+                if (elevationAngle <= 1) elevationAngle = 1;
+                let heightDiff = extraH - phoneH; 
+                if (heightDiff < 0) heightDiff = 1;
+                distance = heightDiff / Math.tan(elevationAngle * (Math.PI / 180));
+            }
+            if (distance > 3000) distance = 3000;
+
+            updateResult(distance, "計測点");
+        }
+
+        function updateResult(distance, label) {
+            document.getElementById('result-text').innerText = distance.toFixed(1) + " m";
+            
+            const dest = getDestination(currentLat, currentLng, deviceAlpha, distance);
+            resetDrawings();
+            plotMarker(dest.lat, dest.lng, distance, label);
+            
+            const poly = L.polyline([[currentLat, currentLng], [dest.lat, dest.lng]], {color: 'red', weight: 3}).addTo(map);
+            lines.push(poly);
+        }
+
+        function handleCrossMode() {
+            const stepBadge = document.getElementById('step-badge');
+            const actionBtn = document.getElementById('action-btn');
+
+            if (crossStep === 0) {
+                point1 = { lat: currentLat, lng: currentLng, bearing: deviceAlpha };
+                drawRay(point1.lat, point1.lng, point1.bearing, 'blue');
+                
+                crossStep = 1;
+                stepBadge.innerText = "② 移動して、もう一度ボタンを押す";
+                stepBadge.style.background = "red";
+                actionBtn.style.background = "#ff9900";
+                actionBtn.innerText = "2";
+                document.getElementById('result-text').innerText = "移動中...";
+
+            } else if (crossStep === 1) {
+                const point2 = { lat: currentLat, lng: currentLng, bearing: deviceAlpha };
+                drawRay(point2.lat, point2.lng, point2.bearing, 'blue');
+
+                const intersection = calculateIntersection(point1, point2);
+                if (intersection) {
+                    const dist = getDistance(point2.lat, point2.lng, intersection.lat, intersection.lng);
+                    plotMarker(intersection.lat, intersection.lng, dist, "交会点");
+                    document.getElementById('result-text').innerText = dist.toFixed(1) + " m";
+                    
+                    crossStep = 2;
+                    stepBadge.innerText = "完了! ボタンでリセット";
+                    stepBadge.style.background = "#28a745";
+                    actionBtn.style.background = "#555";
+                    actionBtn.innerText = "↺";
+                } else {
+                    alert("交点が計算できません。");
+                }
+            } else {
+                toggleMode();
+            }
+        }
+
+        function getDestination(lat, lng, bearing, dist) {
+            const R = 6371000;
+            const d = dist;
+            const brng = bearing * (Math.PI / 180);
+            const lat1 = lat * (Math.PI / 180);
+            const lon1 = lng * (Math.PI / 180);
+            const lat2 = Math.asin(Math.sin(lat1) * Math.cos(d / R) + Math.cos(lat1) * Math.sin(d / R) * Math.cos(brng));
+            const lon2 = lon1 + Math.atan2(Math.sin(brng) * Math.sin(d / R) * Math.cos(lat1), Math.cos(d / R) - Math.sin(lat1) * Math.sin(lat2));
+            return { lat: lat2 * (180 / Math.PI), lng: lon2 * (180 / Math.PI) };
+        }
+
+        function getDistance(lat1, lng1, lat2, lng2) {
+            const R = 6371000;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lng2 - lng1) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        }
+
+        function drawRay(lat, lng, bearing, color) {
+            const end = getDestination(lat, lng, bearing, 10000);
+            const poly = L.polyline([[lat, lng], [end.lat, end.lng]], {color: color, weight: 2, dashArray: '5, 5', opacity: 0.6}).addTo(map);
+            lines.push(poly);
+            lines.push(L.circleMarker([lat, lng], {radius: 4, color: color}).addTo(map));
+            const group = new L.featureGroup(lines);
+            map.fitBounds(group.getBounds(), {padding: [20, 20]});
+        }
+
+        function calculateIntersection(p1, p2) {
+            const p1_end = getDestination(p1.lat, p1.lng, p1.bearing, 20000);
+            const p2_end = getDestination(p2.lat, p2.lng, p2.bearing, 20000);
+            const x1 = p1.lng, y1 = p1.lat, x2 = p1_end.lng, y2 = p1_end.lat;
+            const x3 = p2.lng, y3 = p2.lat, x4 = p2_end.lng, y4 = p2_end.lat;
+            const denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+            if (Math.abs(denom) < 1e-10) return null;
+            const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom;
+            return { lat: y1 + t * (y2 - y1), lng: x1 + t * (x2 - x1) };
+        }
+
+        function plotMarker(lat, lng, dist, label) {
+            if (targetMarker) map.removeLayer(targetMarker);
+            const redIcon = new L.Icon({
+                iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
+                shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+                iconSize: [25, 41], iconAnchor: [12, 41], popupAnchor: [1, -34]
+            });
+            targetMarker = L.marker([lat, lng], {icon: redIcon}).addTo(map)
+                .bindPopup(`<b>${label}</b><br>距離: ${dist.toFixed(1)}m`).openPopup();
+            map.setView([lat, lng], 16);
+        }
+
+        function resetDrawings() {
+            if (targetMarker) map.removeLayer(targetMarker);
+            lines.forEach(l => map.removeLayer(l));
+            lines = [];
+        }
+    </script>
+</body>
+</html>
